@@ -1,0 +1,13 @@
+# Architectural note: playwright was intentionally removed.
+# Content discovery uses SerpAPI site: queries instead of a headless browser,
+# so the pipeline has no browser dependency and runs in any cloud environment.
+
+# google-adk 1.0.0 requires litellm>=1.63.11; SKILL.md listed 1.35.0 which
+# predates the ADK release — updated to a lower-bound pin to unblock resolution.
+google-adk==1.0.0
+litellm>=1.63.11
+pydantic-settings>=2.2.1
+python-dotenv>=1.0.1
+requests>=2.31.0
+pytest>=8.2.0
+deprecated>=1.2.14  # required by google-adk but missing from its declared deps

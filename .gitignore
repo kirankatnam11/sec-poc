@@ -1,0 +1,22 @@
+# Environment — contains API keys, never commit
+.env
+
+# Generated output
+.output/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Generated files
+*.pptx

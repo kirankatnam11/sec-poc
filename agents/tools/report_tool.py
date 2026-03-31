@@ -34,16 +34,23 @@ def _badge_weight(weight: str) -> str:
 
 
 def _source_badge(gap: dict) -> str:
-    """Render source verification badge — replaces volume/demand claims."""
+    """Render source verification badge + optional monthly volume pill."""
     source = gap.get("source", "seeded")
     code = _e(gap.get("stars_measure_code", gap.get("stars_measure", "")))
+
+    monthly_volume = gap.get("monthly_volume")
+    vol_badge = ""
+    if monthly_volume is not None:
+        vol_str = f"{monthly_volume:,}"
+        vol_badge = f' <span class="badge bvol">&#128200; {vol_str}/mo</span>'
+
     if source == "people_also_ask":
-        return '<span class="badge bpaa">&#10003; Google PAA &#8212; verified member question</span>'
+        return f'<span class="badge bpaa">&#10003; Google PAA &#8212; verified member question</span>{vol_badge}'
     elif source == "related_search":
-        return '<span class="badge brel">&#8644; Google related search</span>'
+        return f'<span class="badge brel">&#8644; Google related search</span>{vol_badge}'
     else:
         label = f"Clinical seed &#8212; {code}" if code and code != "None" else "Clinical seed"
-        return f'<span class="badge bseed">&#9670; {label}</span>'
+        return f'<span class="badge bseed">&#9670; {label}</span>{vol_badge}'
 
 
 def _score_segs(score: int, max_score: int, bar_cls: str) -> str:
@@ -237,6 +244,7 @@ a{{color:inherit}}
 .bw-med{{background:#fffbeb;color:#92400e}}
 .bw-low{{background:#f0fdf4;color:#166534}}
 .bc{{background:#f0f9ff;color:#0369a1}}
+.bvol{{background:#f0fdf4;color:#15803d}}
 .grid2{{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}}
 .field{{padding:11px;background:#f8fafc;border-radius:8px}}
 .fl{{font-size:.68rem;text-transform:uppercase;letter-spacing:.5px;color:#64748b;font-weight:600;margin-bottom:3px}}
@@ -305,7 +313,7 @@ a{{color:inherit}}
     <h3>Limitations</h3>
     <ul>
       <li>SerpAPI returns up to 10 results per query; the target site may publish more content than was captured.</li>
-      <li>Search queries in this report come from three sources: clinical seeds derived from CMS Stars measures, People Also Ask questions verified by Google from real user behavior, and related searches from Google&#8217;s suggestion engine. Exact monthly search volumes are not included as they require a dedicated SEO tool such as Google Keyword Planner or Ahrefs. Google Trends integration is planned for the next iteration to add relative demand scoring.</li>
+      <li>Search queries in this report come from three sources: clinical seeds derived from CMS Stars measures, People Also Ask questions verified by Google from real user behavior, and related searches from Google&#8217;s suggestion engine. When DataForSEO credentials are configured, real monthly US search volumes are shown per query and used for demand scoring (&#8805;1,000/mo &#8594; High, 100&#8211;999 &#8594; Medium, &lt;100 &#8594; Low). Without credentials, demand is scored by signal type (seeded=High, PAA=Medium, related=Low).</li>
       <li>Stars measure scoring is keyword-based and may miss semantic matches.</li>
       <li>This report covers only publicly indexed content; gated member content is not included.</li>
     </ul>

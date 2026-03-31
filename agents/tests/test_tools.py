@@ -154,3 +154,126 @@ class TestSaveReport:
             result = save_report(self._mock_ctx())
 
         assert result["success"] is False
+
+    def test_renders_monthly_volume_badge(self):
+        """HTML report must include a volume badge when monthly_volume is present on a gap."""
+        import json
+        report = dict(self._MINIMAL_REPORT)
+        report["gaps"] = [{
+            "topic": "how to lower A1C",
+            "query": "how to lower A1C",
+            "source": "seeded",
+            "stars_measure_code": "C09",
+            "stars_measure_name": "Diabetes Care",
+            "stars_weight": "High",
+            "stars_weight_score": 3,
+            "search_demand_score": 3,
+            "demand_score": 3,
+            "content_effort_score": 3,
+            "content_effort_label": "Easy",
+            "total_score": 9,
+            "priority": 1,
+            "monthly_volume": 12500,
+            "recommended_content_type": "FAQ page",
+            "why_this_gap_exists": "No article found.",
+            "why_it_matters_clinically": "Clinical reason.",
+            "why_it_matters_for_stars": "Stars reason.",
+            "why_it_matters_for_members": "Member reason.",
+            "recommended_action": "Write the article.",
+        }]
+        m = mock_open()
+        with patch("builtins.open", m), patch("os.makedirs"):
+            from agents.tools.report_tool import save_report
+            save_report(self._mock_ctx(report))
+
+        written = "".join(call.args[0] for call in m().write.call_args_list)
+        assert "12,500/mo" in written
+        assert "bvol" in written
+
+
+class TestKeywordVolumeTool:
+    """Unit tests for agents.tools.keyword_volume_tool"""
+
+    def test_returns_empty_dict_without_credentials(self):
+        """fetch_search_volumes must return {} when API key is absent."""
+        with patch("agents.tools.keyword_volume_tool.settings") as mock_settings:
+            mock_settings.keywords_everywhere_api_key = ""
+            from agents.tools.keyword_volume_tool import fetch_search_volumes
+            result = fetch_search_volumes(["how to lower A1C"])
+
+        assert result == {}
+
+    def test_returns_volume_map_on_success(self):
+        """fetch_search_volumes must return a lowercase-keyed volume dict."""
+        api_response = {"data": [
+            {"keyword": "how to lower a1c", "vol": 5000},
+            {"keyword": "mammogram coverage", "vol": 800},
+        ]}
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status = MagicMock()
+        mock_resp.json.return_value = api_response
+
+        with patch("agents.tools.keyword_volume_tool.settings") as mock_settings, \
+             patch("agents.tools.keyword_volume_tool.requests.post", return_value=mock_resp):
+            mock_settings.keywords_everywhere_api_key = "test-key-123"
+            from agents.tools.keyword_volume_tool import fetch_search_volumes
+            result = fetch_search_volumes(["how to lower A1C", "mammogram coverage"])
+
+        assert result["how to lower a1c"] == 5000
+        assert result["mammogram coverage"] == 800
+
+    def test_returns_empty_dict_on_api_failure(self):
+        """fetch_search_volumes must return {} (not raise) when the API call fails."""
+        with patch("agents.tools.keyword_volume_tool.settings") as mock_settings, \
+             patch("agents.tools.keyword_volume_tool.requests.post", side_effect=Exception("timeout")):
+            mock_settings.keywords_everywhere_api_key = "test-key-123"
+            from agents.tools.keyword_volume_tool import fetch_search_volumes
+            result = fetch_search_volumes(["anything"])
+
+        assert result == {}
+
+    def test_enrich_signals_preserves_signal_type_scores_without_credentials(self):
+        """enrich_signals_with_volumes must be a no-op when API key is not configured."""
+        signals = [
+            {"query": "how to lower A1C", "source": "seeded", "demand_score": 3},
+            {"query": "glucose tips", "source": "people_also_ask", "demand_score": 2},
+        ]
+        with patch("agents.tools.keyword_volume_tool.settings") as mock_settings:
+            mock_settings.keywords_everywhere_api_key = ""
+            from agents.tools.keyword_volume_tool import enrich_signals_with_volumes
+            result = enrich_signals_with_volumes(signals)
+
+        assert result[0]["demand_score"] == 3
+        assert result[1]["demand_score"] == 2
+        assert "monthly_volume" not in result[0]
+
+    def test_enrich_signals_updates_demand_score_from_volume(self):
+        """enrich_signals_with_volumes must overwrite demand_score based on volume thresholds."""
+        api_response = {"data": [
+            {"keyword": "how to lower a1c", "vol": 12000},  # → score 3
+            {"keyword": "glucose tips", "vol": 300},         # → score 2
+            {"keyword": "obscure tip", "vol": 50},           # → score 1
+        ]}
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status = MagicMock()
+        mock_resp.json.return_value = api_response
+
+        signals = [
+            {"query": "how to lower A1C", "source": "seeded", "demand_score": 3},
+            {"query": "glucose tips", "source": "people_also_ask", "demand_score": 2},
+            {"query": "obscure tip", "source": "related_search", "demand_score": 1},
+        ]
+        with patch("agents.tools.keyword_volume_tool.settings") as mock_settings, \
+             patch("agents.tools.keyword_volume_tool.requests.post", return_value=mock_resp):
+            mock_settings.keywords_everywhere_api_key = "test-key-123"
+            mock_settings.volume_high_threshold = 1000
+            mock_settings.volume_medium_threshold = 100
+            from agents.tools.keyword_volume_tool import enrich_signals_with_volumes
+            result = enrich_signals_with_volumes(signals)
+
+        assert result[0]["demand_score"] == 3
+        assert result[0]["monthly_volume"] == 12000
+        assert result[1]["demand_score"] == 2
+        assert result[1]["monthly_volume"] == 300
+        assert result[2]["demand_score"] == 1
+        assert result[2]["monthly_volume"] == 50

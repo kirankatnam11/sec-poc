@@ -42,6 +42,17 @@ class Settings(BaseSettings):
     # Lower values reduce tokens-per-minute consumption at the cost of more API calls.
     gap_analysis_chunk_size: int = 5
 
+    # Keywords Everywhere — optional, enables real monthly search volumes.
+    # Leave blank to fall back to signal-type demand scores (seeded=3, PAA=2, related=1).
+    # Sign up at keywordseverywhere.com (accepts Gmail) — $10 for 100,000 credits (~500 full runs).
+    keywords_everywhere_api_key: str = ""
+
+    # Monthly search volume thresholds for demand_score mapping (Medicare Advantage niche).
+    # Volumes are lower than general health search — seniors are a narrower audience.
+    volume_high_threshold: int = 1000    # ≥1000/mo → demand_score 3
+    volume_medium_threshold: int = 100   # 100–999/mo → demand_score 2
+                                         # <100/mo    → demand_score 1
+
     class Config:
         env_file = ".env"
 

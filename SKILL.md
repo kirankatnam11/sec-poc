@@ -70,12 +70,15 @@ seo-poc/
 │   │
 │   ├── tools/
 │   │   ├── __init__.py
-│   │   ├── serpapi_tool.py        ← SerpAPI wrapper as ADK FunctionTool
-│   │   ├── gap_analysis_tool.py   ← Chunked LLM analysis + deterministic scoring
-│   │   └── report_tool.py         ← JSON → HTML renderer, writes .output/gap_report.html
+│   │   ├── serpapi_tool.py            ← SerpAPI wrapper as ADK FunctionTool
+│   │   ├── search_research_tool.py    ← Autonomous Python loop: seed queries → signals → Keywords Everywhere enrich
+│   │   ├── keyword_volume_tool.py     ← Keywords Everywhere monthly volume fetch + demand_score enrichment
+│   │   ├── gap_analysis_tool.py       ← Chunked LLM analysis + deterministic scoring
+│   │   └── report_tool.py             ← JSON → HTML renderer, writes .output/gap_report.html
 │   │
 │   └── tests/
-│       └── test_agents.py         ← Integration tests for all agents
+│       ├── test_agents.py             ← Integration tests for all agents
+│       └── test_tools.py              ← Unit tests for all tools (42 tests)
 │
 └── .output/
     └── gap_report.html            ← Final report. Overwritten on each run.
@@ -93,12 +96,18 @@ OrchestratorAgent (ADK SequentialAgent)
 │   Output: JSON array of {title, url, snippet} → session state key: "site_content"
 │
 ├── Step 2 → SearchResearchAgent
-│   Tool:   search_google_tool (SerpAPI member-facing health queries)
-│   Output: Flat JSON array of search signals (three types per seed query):
-│     - seeded         demand_score=3  {query, source, original_seed, stars_measure, demand_score, top_urls}
-│     - people_also_ask demand_score=2  {query, source, original_seed, stars_measure, demand_score}
-│     - related_search  demand_score=1  {query, source, original_seed, stars_measure, demand_score}
-│   → session state key: "member_searches"
+│   Tool:   collect_member_searches_tool (autonomous Python loop — no LLM orchestration)
+│   Logic:  Loops over _SEED_QUERIES, calls SerpAPI directly, extracts three signal types,
+│           deduplicates, then enriches demand_score via Keywords Everywhere (if configured).
+│   Output: Flat JSON array of search signals written to session state key: "member_searches"
+│     Signal fields (all types):
+│       query, source, original_seed, stars_measure, demand_score
+│     Seeded also includes: top_urls (list of 3 organic result URLs)
+│     When Keywords Everywhere is configured, also includes: monthly_volume (int)
+│     Signal types (fallback demand_score when Keywords Everywhere absent):
+│       seeded           demand_score=3  (clinical seeds)
+│       people_also_ask  demand_score=2  (verified real member questions)
+│       related_search   demand_score=1  (Google suggestion engine)
 │
 └── Step 3 → GapAnalysisAgent
     Tool 1: analyze_gaps_tool   (reads state, chunks, scores, returns JSON)
@@ -107,9 +116,12 @@ OrchestratorAgent (ADK SequentialAgent)
 
 ### Agent Rules
 - Each agent has **one job only**. Never combine responsibilities.
-- Agents communicate via ADK's built-in state passing — never via global variables.
-- `ContentDiscoveryAgent` and `SearchResearchAgent` use `output_key` to write to state.
-- `GapAnalysisAgent` reads state inside `analyze_gaps_tool` via `ToolContext.state`.
+- Agents communicate via ADK session state — never via global variables or tool return values.
+- `ContentDiscoveryAgent` uses `output_key="site_content"` — ADK writes its final response to state automatically.
+- `SearchResearchAgent` has **no `output_key`** — `collect_member_searches_tool` writes to `tool_context.state["member_searches"]` directly.
+- `GapAnalysisAgent` tools read/write state via `ToolContext.state` — the LLM never sees large data payloads.
+  - `analyze_gaps_tool` returns a short status string (e.g. `"Gap analysis complete: 42 gaps (P1:8 P2:20 P3:14)"`); full JSON is written to `tool_context.state["gap_report_json"]`.
+  - `save_report_tool` reads `gap_report_json` from state; the LLM passes no arguments.
 - Use `SequentialAgent` for the orchestrator — order matters here.
 - Use `LlmAgent` for all three pipeline agents.
 
@@ -172,9 +184,14 @@ class Settings(BaseSettings):
     serpapi_api_key: str
     site_query: str = "site:[target].com health wellness member"
     max_site_queries: int = 5
-    max_search_queries: int = 20
+    max_search_queries: int = 15
     output_path: str = ".output/gap_report.html"
     gap_analysis_chunk_size: int = 5  # queries per LLM call; tune to avoid TPM limits
+
+    # Keywords Everywhere — optional real monthly search volumes (1 credit/keyword)
+    keywords_everywhere_api_key: str = ""
+    volume_high_threshold: int = 1000   # ≥1000/mo → demand_score 3
+    volume_medium_threshold: int = 100  # 100-999/mo → demand_score 2; <100 → 1
 
     class Config:
         env_file = ".env"
@@ -252,11 +269,13 @@ The LLM identifies gaps and matches Stars measures; Python computes scores.
 | Factor | Source | High (3) | Mid (2) | Low (1) | None (0) |
 |---|---|---|---|---|---|
 | Stars Weight | `STARS_MEASURES[code].weight` | `high` | `medium` | `low` | no match |
-| Search Demand | `member_searches[signal].demand_score` | `seeded` (3) | `people_also_ask` (2) | `related_search` (1) | — |
+| Search Demand | `member_searches[signal].demand_score` | ≥1,000/mo or seeded | 100–999/mo or PAA | <100/mo or related | — |
 | Content Effort | `STARS_MEASURES[code].content_effort` | Easy (3) | Medium (2) | Hard (1) | — |
 
-**Search Demand** is now based on signal source type — not position-based volume estimates.
-No monthly search volumes appear anywhere in the report; these require an SEO tool (Keyword Planner, Ahrefs).
+**Search Demand** uses real monthly volumes from Keywords Everywhere when the API key is configured
+(thresholds: ≥1,000/mo → 3, 100–999/mo → 2, <100/mo → 1). Without Keywords Everywhere, falls back
+to signal source type (seeded=3, people_also_ask=2, related_search=1).
+When Keywords Everywhere is active, `monthly_volume` is added to each signal and shown in the HTML report.
 
 **Content Effort is inverted** — easier content scores higher because it ships faster.
 
@@ -274,9 +293,9 @@ TOTAL = Stars Weight + Search Demand + Content Effort  (max 9)
 
 | Gap | Stars Weight | Search Demand | Content Effort | Total | Priority |
 |---|---|---|---|---|---|
-| Colonoscopy FAQ | 3 (C07, high) | 3 (10 results) | 3 (Easy) | **9** | **P1** |
-| Statin video series | 2 (D10, medium) | 3 (10 results) | 1 (Hard) | **6** | **P2** |
-| Generic wellness tips | 0 (no match) | 1 (3 results) | 3 (Easy) | **4** | **P2** |
+| Colonoscopy FAQ | 3 (C07, high) | 3 (seeded / ≥1,000/mo) | 3 (Easy) | **9** | **P1** |
+| Statin video series | 2 (D10, medium) | 2 (PAA / 100–999/mo) | 1 (Hard) | **5** | **P2** |
+| Generic wellness tips | 0 (no match) | 1 (related / <100/mo) | 3 (Easy) | **4** | **P2** |
 
 ---
 
@@ -302,7 +321,7 @@ The file `.output/gap_report.html` is a self-contained HTML file rendered by
     {
       "priority": 1,
       "topic": "colonoscopy covered by Medicare",
-      "monthly_searches": "~40,000+ / month",
+      "monthly_volume": 40500,
       "stars_measure_code": "C07",
       "stars_measure_name": "Colorectal Cancer Screening",
       "stars_weight": "High",
@@ -329,14 +348,15 @@ The file `.output/gap_report.html` is a self-contained HTML file rendered by
 - **Executive Summary** — 3-4 sentences for non-technical leadership
 - **Gap cards per priority tier** (P1 red border, P2 amber, P3 green), each showing:
   - Topic + badges (search volume, Stars code, weight, content type)
-  - **Source verification badge** (replaces volume claims):
-    - Blue:  `✓ Google PAA — verified member question`  (demand_score 2)
-    - Teal:  `⇄ Google related search`  (demand_score 1)
-    - Grey:  `◆ Clinical seed — C09`  (demand_score 3)
+  - **Source verification badge** + optional monthly volume pill (green, when Keywords Everywhere active):
+    - Blue:  `✓ Google PAA — verified member question`
+    - Teal:  `⇄ Google related search`
+    - Grey:  `◆ Clinical seed — C09`
+    - Green: `📈 40,500/mo`  (shown alongside source badge when monthly_volume is present)
   - **Score breakdown panel** with 3-segment progress bars:
     ```
     Stars Weight   [███] 3/3
-    Search Demand  [██░] 2/3   (signal source type, not volume)
+    Search Demand  [██░] 2/3   (Keywords Everywhere volume or signal source type)
     Content Effort [███] 3/3
     Total score  8/9 → Priority 1
     ```
@@ -350,7 +370,8 @@ The file `.output/gap_report.html` is a self-contained HTML file rendered by
 
 ## 10. What to NEVER Do
 
-- ❌ Never use `print()` — use `logging` always
+- ✅ Use **both** `print(..., flush=True)` for live terminal progress AND `logger.*` for structured logging — `print()` ensures status is visible immediately; `logger` handles log aggregation in production
+- ❌ Never use `print()` in place of `logger.error` for errors — errors must always go to the logger
 - ❌ Never hardcode URLs, API keys, or file paths — use `settings`
 - ❌ Never combine two agents into one file
 - ❌ Never use Gemini models — always `openai/gpt-4o` via LiteLLM
@@ -360,8 +381,8 @@ The file `.output/gap_report.html` is a self-contained HTML file rendered by
 - ❌ Never use `asyncio.run()` inside an agent — ADK handles the event loop
 - ❌ Never skip the `try/except` in tool functions
 - ❌ Never write a script in the root folder — everything has a home
-- ❌ Never output volume numbers or demand labels based on SerpAPI position — use source verification badges instead
-- ❌ Never use `result_count` or position-based logic to estimate search volume — it is misleading
+- ❌ Never estimate search volume from SerpAPI result position or `result_count` — it is misleading
+- ❌ Never fabricate volume numbers — either use real Keywords Everywhere volumes or show source verification badges
 
 ---
 
@@ -385,11 +406,19 @@ deprecated>=1.2.14
 # .env.example — copy to .env and fill in values
 OPENAI_API_KEY=
 SERPAPI_API_KEY=
+
 SITE_QUERY=site:[target].com health wellness member
 MAX_SITE_QUERIES=5
-MAX_SEARCH_QUERIES=20
+MAX_SEARCH_QUERIES=15
 OUTPUT_PATH=.output/gap_report.html
 GAP_ANALYSIS_CHUNK_SIZE=5
+
+# Keywords Everywhere — optional, enables real monthly search volumes
+# Sign up at keywordseverywhere.com (accepts Gmail) — $10 for 100,000 credits (~500 full runs)
+# Cost: 1 credit/keyword (~$0.0001). Without this, demand falls back to signal-type scores.
+KEYWORDS_EVERYWHERE_API_KEY=
+VOLUME_HIGH_THRESHOLD=1000
+VOLUME_MEDIUM_THRESHOLD=100
 ```
 
 ---
@@ -414,7 +443,7 @@ open .output/gap_report.html  # macOS
 xdg-open .output/gap_report.html  # Linux
 
 # 5. Run tests
-pytest agents/tests/test_agents.py -v
+pytest agents/tests/ -v
 ```
 
 ---
@@ -428,6 +457,7 @@ pytest agents/tests/test_agents.py -v
 | Manual run | Azure Data Factory schedule | Deploy to Azure Container |
 | Single market | All [Target Plan] markets | Parameterize market in orchestrator |
 | SerpAPI free tier | SerpAPI paid or enterprise SEO tool | `.env` only |
+| Keywords Everywhere (optional) | Keywords Everywhere production account | `.env` only — thresholds tunable per market |
 
 **No agent code changes needed to move to production. That is the point of this architecture.**
 

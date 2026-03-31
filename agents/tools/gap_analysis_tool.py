@@ -92,7 +92,10 @@ def _score_gap(gap: dict, ms_entry: dict) -> dict:
     weight_str = stars_data.get("weight", "").lower()
     stars_weight_score = _STARS_WEIGHT_SCORE.get(weight_str, 0)
 
-    # Factor 2 — Search Demand (1-3) from signal type:
+    # Factor 2 — Search Demand (1-3).
+    # When DataForSEO volumes are present, demand_score is already set by
+    # keyword_volume_tool (≥1000/mo→3, ≥100/mo→2, <100/mo→1).
+    # Without DataForSEO, falls back to signal-type scores:
     #   seeded = 3 (clinical seeds, highest confidence)
     #   people_also_ask = 2 (verified real member questions)
     #   related_search = 1 (real but weaker signal)

@@ -5,11 +5,14 @@ Architecture (mirrors analyze_gaps_tool pattern):
   1. Loops over _SEED_QUERIES directly in Python — no LLM orchestration.
   2. Calls search_google() directly (not via agent tool dispatch).
   3. Extracts all three signal types per query:
-       seeded        → demand_score 3  (the seed itself, top URLs captured)
+       seeded          → demand_score 3  (the seed itself, top URLs captured)
        people_also_ask → demand_score 2  (verified real member questions)
        related_search  → demand_score 1  (Google suggestions)
   4. Deduplicates by query text (case-insensitive).
-  5. Writes flat JSON array to ADK session state under "member_searches".
+  5. Enriches demand_score with real monthly search volumes via DataForSEO
+     (if DATAFORSEO_LOGIN / DATAFORSEO_PASSWORD are set in .env).
+     Falls back to signal-type scores silently when credentials are absent.
+  6. Writes flat JSON array to ADK session state under "member_searches".
 
 This keeps SearchResearchAgent context tiny: one tool call, one result.
 The previous approach (LlmAgent looping over search_google tool calls) caused
@@ -25,6 +28,7 @@ from google.adk.tools.tool_context import ToolContext
 
 from agents.config.settings import settings
 from agents.tools.serpapi_tool import search_google
+from agents.tools.keyword_volume_tool import enrich_signals_with_volumes
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +136,9 @@ def collect_member_searches(tool_context: ToolContext) -> dict:
     )
     print(f"[SearchResearch] {status_line}", flush=True)
     logger.info(status_line)
+
+    # Enrich demand_score with real monthly volumes (no-op if DataForSEO not configured)
+    all_signals = enrich_signals_with_volumes(all_signals)
 
     tool_context.state["member_searches"] = json.dumps(all_signals)
 
